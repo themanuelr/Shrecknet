@@ -4,7 +4,8 @@ Status: **slices 1 to 5** of roadmap Phase 3 ("Game Engine Definition"), which c
 phase: executable rules, sandbox and execution log (slice 1); publication into ruleset versions,
 save-time warnings and fixed sandbox dice (slice 2); numbers entered at run time, several objects,
 linked objects and rules that call rules (slice 3); a read-only visual view of the rule (slice 4);
-editing the rule in that view (slice 5). This page is the
+editing the rule in that view (slice 5). A follow-up slice (2026-12-12, Pablo's review answers)
+adds targets of 20 or more, World Builders as authors and rule packs (JSON export/import). This page is the
 canonical design and API contract. It was written for review: every decision below can be changed in review, and the "Open questions" section lists the ones most worth a second opinion.
 
 Related pages: [Knowledge Graph objects](../API/KNOWLEDGE_GRAPH_API.md) (the objects a rule
@@ -24,8 +25,8 @@ sandbox against a real Ledger object. The reference rule is the Pendragon **Unop
    Sir Percival's STR = 12) and rolls 1d20 on the server.
 3. The result is the first outcome whose condition holds: **critical** (roll equals the
    target), **fumble** (roll is 20), **success** (roll below the target), otherwise
-   **failure**. As in the roadmap, this covers targets 1–19. Pendragon's special handling of
-   targets of 20 or more is a separate rule for later.
+   **failure**. The first slice covered targets 1–19; Pendragon's targets of 20 or more were
+   added to the same templates later (decision 18).
 4. Every run is written to the **execution log**, with the rule revision, the values read and
    the dice.
 
@@ -106,6 +107,18 @@ server validates it as before. There is no backend or format change.
    property onto a read step (sets its `property`); **move** reorders a list; **undo** steps
    back through the last 50 edits.
 
+## What the review slice adds (2026-12-12)
+
+Pablo's answers to the open questions (1, 2 and 4) and one new request:
+
+1. **Targets of 20 or more** (decision 18): the d20 templates add the target's excess over 20 to
+   the roll, and a total of 20 or more is a critical, so such a target never fumbles. It extends
+   the roll rule (Pablo: "the exception to the critical rule"); there is no separate rule.
+2. **World Builders author rules** (decision 4), with the same rights as Game Masters.
+3. **Rule packs** (decision 19): export rules as one `shreck-rule-pack/1` JSON file and import
+   it into any world, so packs of rules can be shared.
+4. The tile name **Game Rules** stays.
+
 ## Decisions
 
 ### 1. The engine lives in ShreckWorld
@@ -149,22 +162,25 @@ Ledger). The existing ruleset registry was not reused for authoring:
 - Ruleset definitions are append-only and go through an admin-only approve/publish workflow.
   Sandbox authoring needs to edit the same rule many times.
 - The registry's manager role is `admin` + `world_builder`. Rule authoring is for
-  `admin` + `gm` (decided), and widening the registry would also open bindings and the LLM
-  entity-discovery runs to GMs.
+  `admin` + `world_builder` + `gm` (decision 4), and widening the registry would also open
+  bindings and the LLM entity-discovery runs to GMs.
 
 The path to publication (slice 2, decision 8): a published ruleset version snapshots rules
 as `resolution` definitions whose `payload.document` is this same `shreck-rule/1` document.
 The format carries over unchanged; only the container changes. The editable rule stays the
 draft; the snapshot in a published version is what counts in play.
 
-### 4. Authors are admins and Game Masters
+### 4. Authors are admins, World Builders and Game Masters
 
-- `admin` and `gm` can list, read, create and run rules in any world they can access
-  (world access is checked against Shrecknet on every request).
+- `admin`, `world_builder` and `gm` can list, read, create and run rules in any world they can
+  access (world access is checked against Shrecknet on every request). World Builders were
+  added on 2026-12-12 (Pablo, open question 1).
 - The creator of a rule, or an admin, can edit or delete it. Other authors can read and run
   it. `can_edit` in the response reports this for the caller. This matches the Ledger rule
   "everyone sees, the owner and admins edit".
-- Every other role (including `world_builder` and `player`) gets 403 for now.
+- Authors also export and import rule packs (decision 19) and add their rules to draft
+  rulesets (decision 8).
+- Every other role (including `player` and `writer`) gets 403.
 
 ### 5. One execution log, owned by the Game Engine
 
@@ -224,8 +240,8 @@ or selection is duplicated for rules.
   entry can be removed while the ruleset is a draft. Every change increments the ruleset's
   `definition_revision`, so an administrator's pending approval of an older revision fails
   with 409, as it does for any other definition change.
-- **Who.** Rule authors (`admin`, `gm`) may add and remove rule entries of drafts bound to a
-  world they can access. Approval and publication stay administrator-only, so a GM can propose
+- **Who.** Rule authors (`admin`, `world_builder`, `gm`) may add and remove rule entries of drafts
+  bound to a world they can access. Approval and publication stay administrator-only, so a GM can propose
   a rule but cannot make it count. Selecting the world's active version stays with world
   managers (`admin`, `world_builder`).
 - **Payload.** A `resolution` definition payload is the envelope
@@ -401,6 +417,57 @@ the flow is indistinguishable from one typed as JSON.
   history.
 - **Positions are still not stored** (decision 16).
 
+### 18. Targets of 20 or more extend the d20 templates
+
+Pendragon (6th edition, "The Game System"): values above 20 count as 20, and the points above 20
+are a *critical bonus* added to the die roll; a modified roll of 20 or more is a critical, and a
+value of 20 or more never fumbles. Pablo asked for this as an extension of the roll rule, not a
+separate rule (2026-12-12).
+
+- Each d20 template computes `total = roll + max(target - 20, 0)` after its roll and the critical
+  condition becomes `roll == target or (target >= 20 and total >= 20)`. Fumble, success and
+  failure are unchanged and become correct by the outcome order: with a target above 20 a
+  natural 20 makes the total at least 21, so it is a critical before the fumble check, and every
+  other roll is below the target, so it is a success.
+- The target is the value plus modifiers, so a modifier can push it over 20 (and a penalty can
+  take the bonus away).
+- **Opposed rolls**: each side's excess is added to its own roll only; nothing is subtracted from
+  the opponent (Pendragon's game-system rules have no such step). All criticals are equal, so two criticals tie, as
+  before. Between two plain successes the higher **total** wins, since the bonus is added to the
+  die result.
+- It is template data, not an engine change: the existing `add`, `sub`, `max`, `gte`, `and`,
+  `or` and `if` operators express it, and the trace shows the `total` step.
+- Templates are copied into a rule when it is created, so rules saved from the earlier
+  templates are not changed (Operations).
+- Not covered: values below zero (Pendragon counts them as 0 and widens the fumble range by one
+  per point below zero). A rule can express it; no template does yet.
+
+### 19. Rule packs: portable JSON, merged by name, never overwriting
+
+Pablo asked for rules to be exported and imported as JSON so packs of rules can be shared
+(2026-12-12). The design follows blueprint bundles
+([Ontology Studio](../API/ONTOLOGY_STUDIO_API.md)): a portable file, merged by name, never
+overwriting, with a dry run first. Rules are small, so a pack is one JSON file, not a zip.
+
+- **Rules are already portable**: properties by `semantic_type`, links by relationship name,
+  effects by input key. The one world-specific value is a `call` step's `rule` (the callee's
+  id). A pack stores the callee's **name** there instead; an import maps names to ids of the
+  importing world. Rule names are unique per world, so a name is a safe key.
+- **Export** takes the chosen rules plus every rule they call (the closure), so a pack never
+  has a dangling call. Called rules come first. The file holds no ids, revisions, digests,
+  authors or execution data.
+- **Import** creates the pack's rules whose exact name the world lacks (revision 1, created by
+  the importer) in one transaction. A name that already exists is **skipped, never
+  overwritten**, and reported; calls in the pack to that name bind to the world's existing rule,
+  with a warning, and are then checked like any call (inputs that don't fit are errors).
+- Every created rule is validated like a normal save (`validate_document` with its callees,
+  cycles and call depth), so a pack can't create a broken rule. Blueprint references this world
+  lacks (decision 10) are warnings in the report, not errors.
+- Anything invalid (an unreadable file, another format, a rule twice, a call to a name that is
+  neither in the pack nor in the world, an invalid document) fails the whole import with 422
+  and writes nothing. `dry_run` returns the same report, or the same 422, without writing.
+- Who: rule authors (decision 4), in a world they can access.
+
 ## Rule document format `shreck-rule/1`
 
 ```json
@@ -413,10 +480,14 @@ the flow is indistinguishable from one typed as JSON.
   ],
   "steps": [
     {"id": "target", "op": "read", "property": "characteristic", "slot": "current_value"},
-    {"id": "roll", "op": "roll", "count": 1, "sides": 20}
+    {"id": "roll", "op": "roll", "count": 1, "sides": 20},
+    {"id": "total", "op": "compute",
+     "expr": {"add": [{"var": "roll"}, {"max": [{"sub": [{"var": "target"}, 20]}, 0]}]}}
   ],
   "outcomes": [
-    {"key": "critical", "label": "Critical", "when": {"eq": [{"var": "roll"}, {"var": "target"}]}},
+    {"key": "critical", "label": "Critical", "when": {"or": [
+      {"eq": [{"var": "roll"}, {"var": "target"}]},
+      {"and": [{"gte": [{"var": "target"}, 20]}, {"gte": [{"var": "total"}, 20]}]}]}},
     {"key": "fumble", "label": "Fumble", "when": {"eq": [{"var": "roll"}, 20]}},
     {"key": "success", "label": "Success", "when": {"lt": [{"var": "roll"}, {"var": "target"}]}},
     {"key": "failure", "label": "Failure"}
@@ -424,21 +495,31 @@ the flow is indistinguishable from one typed as JSON.
 }
 ```
 
-This exact document is served as the `d20-roll-under` template (`GET /rule-templates`).
+This exact document is served as the `d20-roll-under` template (`GET /rule-templates`). The
+`total` step and the second half of the critical condition are Pendragon's targets of 20 or more
+(decision 18): the excess over 20 is added to the roll, and a total of 20 or more is a critical.
+For targets up to 20, `total` equals `roll` and the outcomes are the plain roll-under ones.
 
 Slice 3 adds two templates that use the new operations:
 
 - `d20-opposed`, **Opposed Roll**: a character and an opponent, a `Skill` of each and a
   modifier for each side (number inputs, default 0, from -20 to 20). Each side's result is
   ranked with `if` (critical 3, success 2, failure 1, fumble 0). If both sides fail, nobody
-  wins; otherwise the higher rank wins, and between two successes the higher roll wins. Equal
-  ranks and rolls are a tie. Outcomes: `both_fail`, `character_wins`, `opponent_wins`, `tie`.
+  wins; otherwise the higher rank wins, and between two successes the higher total wins (the
+  roll plus that side's excess over 20: `character_total`, `opponent_total`). Equal ranks and
+  totals are a tie, so two criticals always tie. Outcomes: `both_fail`, `character_wins`,
+  `opponent_wins`, `tie`.
 - `d20-mount-roll`, **Horse Roll**: the character's horse (a `linked` input through "rides"),
   one of its `Characteristic`s and a modifier; the outcomes of the Unopposed Roll.
 
 Phase 4 slice 2 adds `d20-skill-check`, **Skill Roll with experience check**: a character, one of
 its `Skill`s and a modifier, the outcomes of the Unopposed Roll, and on `critical` and `success`
 the effect `{"op": "set", "property": "skill", "slot": "improvement_mark", "value": true}`.
+
+Every d20 template handles targets of 20 or more the same way (decision 18): the single-roll
+templates have the `total` step and critical condition shown above, the Opposed Roll one total
+per side. A target pushed over 20 by a modifier counts too (Sword 18 with a +4 modifier is a
+target of 22).
 
 A call example (a rule built from the Unopposed Roll instead of repeating it):
 
@@ -547,7 +628,7 @@ path such as `steps[1].sides`.
 ## API
 
 ShreckWorld, prefix `/api/v1/game-engine`. Every route needs a Shrecknet bearer token and the
-`admin` or `gm` role (403 otherwise). Routes under `/ontologies/{ontology_id}` also resolve the
+`admin`, `world_builder` or `gm` role (403 otherwise), except `GET /worlds/{world_id}/active-rules`. Routes under `/ontologies/{ontology_id}` also resolve the
 ontology through Shrecknet with the caller's token (403/404 when the caller can't see it).
 Request bodies reject unknown fields.
 
@@ -559,6 +640,8 @@ Request bodies reject unknown fields.
 | GET | `/ontologies/{ontology_id}/rules/{rule_id}` | One rule. |
 | PUT | `/ontologies/{ontology_id}/rules/{rule_id}` | Replace `{name, description, document, expected_revision}`. |
 | DELETE | `/ontologies/{ontology_id}/rules/{rule_id}` | Delete (204). Log records keep their snapshot. 409 while other rules call it. |
+| POST | `/ontologies/{ontology_id}/rule-packs/export` | Download `{rule_ids}` and every rule they call as a `shreck-rule-pack/1` JSON file (decision 19). |
+| POST | `/ontologies/{ontology_id}/rule-packs/import` | Multipart `file` (a pack) and `dry_run`: create the pack's rules this world lacks; report created, skipped and warnings (decision 19). |
 | GET | `/ontologies/{ontology_id}/rules/{rule_id}/input-options?object_id=` | For one object filling every object input: what each `linked` and `property` input may be set to. |
 | POST | `/ontologies/{ontology_id}/rules/{rule_id}/input-options` | The same for several objects `{inputs: {key: object id}}` (slice 3). |
 | POST | `/ontologies/{ontology_id}/rules/{rule_id}/sandbox-runs` | Run in `test` mode and log it (201). |
@@ -702,11 +785,62 @@ and is not returned by the API in this slice.
 | Status | When |
 | --- | --- |
 | 401 | Missing or invalid token. |
-| 403 | Role is not `admin`/`gm`; editing someone else's rule as a GM; no access to the world. |
-| 404 | Unknown rule (in this world), or the object is not in this world. |
-| 409 | Stale `expected_revision`; duplicate rule name; deleting a rule that other rules call. |
+| 403 | Role is not `admin`/`world_builder`/`gm`; editing someone else's rule as a non-admin; no access to the world. |
+| 404 | Unknown rule (in this world), or the object is not in this world; an exported `rule_id` that is not in the world. |
+| 409 | Stale `expected_revision`; duplicate rule name; deleting a rule that other rules call; a pack rule's name created in the world during the import. |
 | 422 | Invalid document (`detail.errors[]`, including unknown callees and cycles); inputs missing or unknown; a number input that is not a number, out of bounds or not whole; an object that is not linked as the `linked` input requires; property not on the object, wrong semantic type, missing or non-numeric value; division by zero; a called rule that is missing or no longer valid; calls nested too deep or a run over 1,000 steps. |
 | 503 | Shrecknet (identity or Knowledge Graph) unavailable. |
+
+### Rule packs (review slice)
+
+`POST /ontologies/1/rule-packs/export` with `{"rule_ids": ["<Contest id>"]}` (1 to 200 ids;
+404 for an id that is not in the world) returns the file as `application/json` with
+`Content-Disposition: attachment; filename="<world>-rules.json"`:
+
+```json
+{
+  "format": "shreck-rule-pack/1",
+  "exported_at": "2026-12-12T10:00:00+00:00",
+  "source": {"world": "Pendragon"},
+  "rules": [
+    {"name": "Unopposed Roll", "description": "d20 against a characteristic.",
+     "document": {"format": "shreck-rule/1", "inputs": [], "steps": [], "outcomes": []}},
+    {"name": "Contest", "description": "",
+     "document": {"format": "shreck-rule/1", "steps": [
+       {"id": "mine", "op": "call", "rule": "Unopposed Roll", "inputs": {}}]}}
+  ]
+}
+```
+
+(Documents shortened.) `format` must be `shreck-rule-pack/1`; `rules` holds 1 to 200
+`{name, description?, document}` with unique names; other fields are rejected; `exported_at` and
+`source` are informational. The file may be at most 2 MB.
+
+`POST /ontologies/1/rule-packs/import` is `multipart/form-data` with `file` (the pack) and
+`dry_run` (`true`/`false`, default `false`):
+
+```json
+{
+  "dry_run": false,
+  "source": {"world": "Pendragon"},
+  "exported_at": "2026-12-12T10:00:00+00:00",
+  "created": [{"name": "Contest", "id": "<new uuid>"}],
+  "skipped": [{"name": "Unopposed Roll", "id": "<this world's rule>"}],
+  "warnings": [
+    {"rule": "Contest", "path": "steps[0].rule",
+     "message": "Calls this world's existing rule 'Unopposed Roll' (the pack's rule with that name was not imported)"},
+    {"rule": "Contest", "path": "inputs[2].semantic_type",
+     "message": "No property in the blueprint has semantic type 'Characteristic'"}
+  ]
+}
+```
+
+`created[].id` is `null` in a dry run. Errors: 422 `"Invalid rule pack: <reason>"` for the file
+as a whole (not UTF-8 JSON, not an object, unknown format, a schema problem with its path, a rule
+twice, over 2 MB); 422 `{"message": "Invalid rule pack", "errors": [{rule, path, message}]}` for
+problems inside rules (a call to a name that is neither in the pack nor in the world, or the
+usual document errors, with paths inside that rule's document); 409 when a pack rule's name was
+created in the world while the import ran.
 
 ### Rulesets of a world (slice 2)
 
@@ -754,7 +888,7 @@ world routes.
 
 ## Frontend (ShreckOS)
 
-A new Apps tool, working label **"Game Rules"**, for `admin` and `gm`, at
+A new Apps tool, **"Game Rules"**, for `admin`, `world_builder` and `gm`, at
 `/apps/game-rules/{ontology_id}`: rule list, JSON editor with validation errors, "start from
 template", and a sandbox panel. The sandbox picks a Ledger object, offers the matching
 properties with their values, runs the rule and shows the outcome ("5 rolled against 12 —
@@ -823,6 +957,18 @@ flow). Flow becomes a place to edit the rule, next to JSON:
 - formulas show their error under the field (for example "The formula ends too early.");
 - new copy in English, Italian and Portuguese.
 
+The review slice (2026-12-12) adds a **Rule packs** button under the rule list. It opens a panel
+in place of the editor:
+
+- **Export**: one checkbox per rule of the world (the open rule starts checked). The rules a
+  checked rule calls are checked automatically, marked "called" and listed under the list,
+  because the server adds them too. *Download N rules* saves the file the server returns.
+- **Import**: choosing a file runs a dry run and shows the pack's source world, the new rules,
+  the skipped ones (the name exists here) and the warnings. *Import N rules* imports the same
+  file; the rule list reloads. A refused file shows the reason, or the problems per rule.
+
+World Builders get the Game Rules tile in their launcher and may open its routes.
+
 ## Operations
 
 - Two new SQLite tables (`game_engine_rules`, `game_engine_executions`) are created by
@@ -843,6 +989,13 @@ flow). Flow becomes a place to edit the rule, next to JSON:
   removes the flow view and leaves the JSON editor as before.
 - Slice 5 is frontend-only (ShreckOS). It changes no API, table or document; rules edited in the
   flow are ordinary `shreck-rule/1` documents. Rolling it back returns the flow to read-only.
+- The review slice adds no table and no column. The new template versions apply only to rules
+  created from them afterwards: rules saved from the earlier templates keep their documents
+  (no migration), and an author who wants the targets-over-20 handling recreates the rule from
+  the template or copies its `total` step and critical condition. Rule packs are files only;
+  an import writes ordinary rules (revision 1, created by the importer). Rolling back removes
+  the two pack endpoints and World Builder authoring; rules a World Builder created stay, and
+  only an admin can then edit them.
 
 ## Later slices
 
@@ -857,14 +1010,19 @@ run read, idempotency keys, and each effect's status in the record. Still to com
 procedures that pause for player input, with `table_id`/`session_id` set; loops, and state
 changes beyond setting value slots (creating objects, changing links).
 
+Rule packs, not yet: exporting a published ruleset version as a pack, overwriting or renaming
+on a name collision, a shared library of packs, and Pendragon's fumble range for targets below
+zero (each point below zero widens the fumble range by one).
+
 ## Open questions for review
 
-1. **`world_builder`**: should World Builders also author rules? They manage rulesets in the
-   existing Game Engine. The first slice follows the decision "admins and GMs".
-2. **Tile name**: "Game Rules" is a working label next to the existing "Game Engine" tool.
+1. **`world_builder`**: answered by Pablo (2026-12-12): yes, World Builders author rules
+   (decision 4).
+2. **Tile name**: answered by Pablo (2026-12-12): keep "Game Rules"; it can change later.
 3. **Separate rules table vs. ruleset definitions**: see decision 3. The format is designed to
    become a `resolution` definition payload unchanged.
-4. **Pendragon targets of 20 or more**: a separate rule, or an extension of the template?
+4. **Pendragon targets of 20 or more**: answered by Pablo (2026-12-12): an extension of the roll
+   rule, not a separate rule (decision 18).
 5. **GMs and ruleset drafts** (slice 2): GMs may add their rules to a draft ruleset; only an
    administrator approves and publishes. Should adding to a draft also be limited to
    administrators (and world builders)?
