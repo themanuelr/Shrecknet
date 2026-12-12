@@ -80,7 +80,7 @@ def test_unopposed_roll_outcomes(target, roll, outcome):
     (22, -4, 19, "failure"),
 ])
 def test_modifiers_can_push_the_target_over_20(skill, modifier, roll, outcome):
-    result = engine.run(SKILL_CHECK, _skill_blueprint(), {"character": knight(**{"p-sword": {"current_value": skill}})},
+    result = engine.run(SKILL_CHECK, _check_blueprint(), {"character": knight(**{"p-sword": {"current_value": skill}})},
                         {"skill": "p-sword"}, dice(), fixed={"roll": [roll]}, numbers={"modifier": modifier})
     assert result["outcome"]["key"] == outcome
     assert result["variables"]["total"] == roll + max(skill + modifier - 20, 0)
@@ -1130,9 +1130,13 @@ def test_publication_flow_pins_the_blueprint_and_decides_which_rules_count(world
     assert [e["name"] for e in client.get(f"{BASE}/rulesets", headers=headers).json()[0]["entries"]] == ["other ROLL"]
     still = client.get(f"{GE}/worlds/world-7/active-rules", headers=headers).json()
     assert [r["name"] for r in still["rules"]] == ["other ROLL", "Unopposed Roll"]
-    _as("world_builder", "4")
+    # World Builders propose rules to drafts like GMs; players can't.
+    _as("player", "4")
     assert client.post(f"{BASE}/rules/{rule['id']}/ruleset-entries", headers=headers,
                        json={"ruleset_id": ruleset_id}).status_code == 403
+    _as("world_builder", "4")
+    assert client.post(f"{BASE}/rules/{rule['id']}/ruleset-entries", headers=headers,
+                       json={"ruleset_id": ruleset_id}).status_code == 201
 
 
 def test_rule_entries_need_a_ruleset_bound_to_the_world(world):
