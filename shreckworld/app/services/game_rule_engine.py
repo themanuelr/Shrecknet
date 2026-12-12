@@ -1187,18 +1187,36 @@ def run(document: Mapping[str, Any], blueprint: Blueprint, objects: Mapping[str,
 
 # ---------------------------------------------------------------------------------- templates
 
-def _d20_rank(roll: str, target: str) -> dict[str, Any]:
+def _d20_total(roll: str, target: str) -> dict[str, Any]:
+    """The roll plus the target's excess over 20 (Pendragon's critical bonus; 0 for targets up to 20)."""
+    return {"add": [{"var": roll}, {"max": [{"sub": [{"var": target}, 20]}, 0]}]}
+
+
+def _d20_critical(roll: str, target: str, total: str) -> dict[str, Any]:
+    """Pendragon critical: the roll equals the target, or the target is 20 or more and the total reaches 20.
+
+    A target of 20 or more therefore never fumbles: a natural 20 always brings the total to 20 or more.
+    """
+    r, t = {"var": roll}, {"var": target}
+    return {"or": [{"eq": [r, t]}, {"and": [{"gte": [t, 20]}, {"gte": [{"var": total}, 20]}]}]}
+
+
+def _d20_rank(roll: str, target: str, total: str) -> dict[str, Any]:
     """Pendragon result rank of a d20 roll-under: critical 3, fumble 0, success 2, failure 1."""
     r, t = {"var": roll}, {"var": target}
-    return {"if": [{"eq": [r, t]}, 3, {"if": [{"eq": [r, 20]}, 0, {"if": [{"lt": [r, t]}, 2, 1]}]}]}
+    return {"if": [_d20_critical(roll, target, total), 3,
+                   {"if": [{"eq": [r, 20]}, 0, {"if": [{"lt": [r, t]}, 2, 1]}]}]}
 
 
 def _modifier(key: str, label: str) -> dict[str, Any]:
     return {"key": key, "kind": "number", "label": label, "default": 0, "min": -20, "max": 20}
 
 
+# The step every single-roll d20 template adds after its roll: the roll plus the target's excess over 20.
+_D20_TOTAL = {"id": "total", "op": "compute", "expr": _d20_total("roll", "target")}
+
 _D20_OUTCOMES = [
-    {"key": "critical", "label": "Critical", "when": {"eq": [{"var": "roll"}, {"var": "target"}]}},
+    {"key": "critical", "label": "Critical", "when": _d20_critical("roll", "target", "total")},
     {"key": "fumble", "label": "Fumble", "when": {"eq": [{"var": "roll"}, 20]}},
     {"key": "success", "label": "Success", "when": {"lt": [{"var": "roll"}, {"var": "target"}]}},
     {"key": "failure", "label": "Failure"},
@@ -1206,18 +1224,19 @@ _D20_OUTCOMES = [
 
 
 def _side_wins(side: str, other: str) -> dict[str, Any]:
-    """`side` ranks higher, or both succeed normally and `side` rolled higher."""
+    """`side` ranks higher, or both succeed normally and `side`'s total (roll plus critical bonus) is higher."""
     mine, theirs = {"var": f"{side}_rank"}, {"var": f"{other}_rank"}
     return {"or": [{"gt": [mine, theirs]},
                    {"and": [{"eq": [mine, 2]}, {"eq": [theirs, 2]},
-                            {"gt": [{"var": f"{side}_roll"}, {"var": f"{other}_roll"}]}]}]}
+                            {"gt": [{"var": f"{side}_total"}, {"var": f"{other}_total"}]}]}]}
 
 
 TEMPLATES: list[dict[str, Any]] = [{
     "key": "d20-roll-under",
     "name": "Unopposed Roll",
     "description": "Roll 1d20 against a characteristic: equal is a critical, 20 a fumble, "
-                   "below a success, otherwise a failure. Targets 1 to 19.",
+                   "below a success, otherwise a failure. Above 20, the excess is added to the roll and "
+                   "a total of 20 or more is a critical (a target of 20 or more never fumbles).",
     "document": {
         "format": RULE_FORMAT,
         "inputs": [
@@ -1228,6 +1247,7 @@ TEMPLATES: list[dict[str, Any]] = [{
         "steps": [
             {"id": "target", "op": "read", "property": "characteristic", "slot": "current_value"},
             {"id": "roll", "op": "roll", "count": 1, "sides": 20},
+            _D20_TOTAL,
         ],
         "outcomes": _D20_OUTCOMES,
     },
@@ -1236,7 +1256,8 @@ TEMPLATES: list[dict[str, Any]] = [{
     "name": "Opposed Roll",
     "description": "A character and an opponent each roll 1d20 against a skill plus a modifier. If both "
                    "fail, nobody wins; otherwise the better result wins (critical over success), and "
-                   "between two successes the higher roll wins. Targets 1 to 19.",
+                   "between two successes the higher total wins; two criticals tie. Each side's excess "
+                   "over 20 is added to its own roll, as in the Unopposed Roll.",
     "document": {
         "format": RULE_FORMAT,
         "inputs": [
@@ -1258,8 +1279,12 @@ TEMPLATES: list[dict[str, Any]] = [{
              "expr": {"add": [{"var": "opponent_value"}, {"var": "opponent_modifier"}]}},
             {"id": "character_roll", "op": "roll", "count": 1, "sides": 20},
             {"id": "opponent_roll", "op": "roll", "count": 1, "sides": 20},
-            {"id": "character_rank", "op": "compute", "expr": _d20_rank("character_roll", "character_target")},
-            {"id": "opponent_rank", "op": "compute", "expr": _d20_rank("opponent_roll", "opponent_target")},
+            {"id": "character_total", "op": "compute", "expr": _d20_total("character_roll", "character_target")},
+            {"id": "opponent_total", "op": "compute", "expr": _d20_total("opponent_roll", "opponent_target")},
+            {"id": "character_rank", "op": "compute",
+             "expr": _d20_rank("character_roll", "character_target", "character_total")},
+            {"id": "opponent_rank", "op": "compute",
+             "expr": _d20_rank("opponent_roll", "opponent_target", "opponent_total")},
         ],
         "outcomes": [
             {"key": "both_fail", "label": "Both fail",
@@ -1273,7 +1298,8 @@ TEMPLATES: list[dict[str, Any]] = [{
     "key": "d20-mount-roll",
     "name": "Horse Roll",
     "description": "Roll 1d20 against a characteristic of the character's horse (linked through "
-                   "'rides') plus a modifier, with the outcomes of the Unopposed Roll. Targets 1 to 19.",
+                   "'rides') plus a modifier, with the outcomes of the Unopposed Roll (targets above 20 "
+                   "included).",
     "document": {
         "format": RULE_FORMAT,
         "inputs": [
@@ -1287,6 +1313,7 @@ TEMPLATES: list[dict[str, Any]] = [{
             {"id": "value", "op": "read", "property": "characteristic"},
             {"id": "target", "op": "compute", "expr": {"add": [{"var": "value"}, {"var": "modifier"}]}},
             {"id": "roll", "op": "roll", "count": 1, "sides": 20},
+            _D20_TOTAL,
         ],
         "outcomes": _D20_OUTCOMES,
     },
@@ -1295,7 +1322,7 @@ TEMPLATES: list[dict[str, Any]] = [{
     "name": "Skill Roll with experience check",
     "description": "Roll 1d20 against a skill plus a modifier, with the outcomes of the Unopposed Roll. "
                    "A success or a critical marks the skill's experience check (the 'improvement_mark' "
-                   "slot) on the sheet. Targets 1 to 19.",
+                   "slot) on the sheet. Targets above 20 work as in the Unopposed Roll.",
     "document": {
         "format": RULE_FORMAT,
         "inputs": [
@@ -1307,6 +1334,7 @@ TEMPLATES: list[dict[str, Any]] = [{
             {"id": "value", "op": "read", "property": "skill"},
             {"id": "target", "op": "compute", "expr": {"add": [{"var": "value"}, {"var": "modifier"}]}},
             {"id": "roll", "op": "roll", "count": 1, "sides": 20},
+            _D20_TOTAL,
         ],
         "outcomes": [
             {**outcome, "effects": [{"op": "set", "property": "skill", "slot": "improvement_mark", "value": True}]}

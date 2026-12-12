@@ -4,7 +4,8 @@ Business rules (Documentation/Architecture/GAME_ENGINE_RULES.md):
 - rules are revisioned `shreck-rule/1` documents scoped to one world ontology;
 - a rule may call other saved rules of the same world, never in a cycle; a called rule can't be
   deleted while other rules call it;
-- the creator or an admin edits/deletes a rule; every author (admin, gm) reads and runs it;
+- the creator or an admin edits/deletes a rule; every author (admin, world_builder, gm) reads and
+  runs it;
 - a run reads Knowledge Graph objects through Shrecknet with the caller's token, rolls dice on
   the server (or uses sandbox-fixed dice) and appends one record to the execution log (never
   updated or deleted);
@@ -39,7 +40,7 @@ from app.services.world_rules import read_world_rules
 if TYPE_CHECKING:  # the authenticated caller; only user_id and role are used
     from app.api.deps import ShrecknetPrincipal
 
-AUTHOR_ROLES = frozenset({"admin", "gm"})
+AUTHOR_ROLES = frozenset({"admin", "world_builder", "gm"})
 ObjectReader = Callable[[int, str, str], KnowledgeGraphObject]
 
 _random = secrets.SystemRandom()
