@@ -55,6 +55,51 @@ class RuleRead(Strict):
     updated_at: datetime
 
 
+RULE_PACK_FORMAT = "shreck-rule-pack/1"
+MAX_PACK_RULES = 200
+
+
+class RulePackRule(RuleWrite):
+    """One rule of a pack. Its `call` steps name the called rule by name, not by id."""
+
+
+class RulePack(Strict):
+    """A portable `shreck-rule-pack/1` file: rules without ids, revisions, authors or runs."""
+    format: Literal["shreck-rule-pack/1"]
+    exported_at: str | None = Field(default=None, max_length=64)
+    source: dict[str, Any] = Field(default_factory=dict)
+    rules: list[RulePackRule] = Field(min_length=1, max_length=MAX_PACK_RULES)
+
+
+class RulePackExport(Strict):
+    rule_ids: list[str] = Field(min_length=1, max_length=MAX_PACK_RULES)
+
+
+class RulePackCreated(Strict):
+    name: str
+    id: str | None  # None in a dry run
+
+
+class RulePackSkipped(Strict):
+    name: str
+    id: str  # the world's existing rule with this name, kept unchanged
+
+
+class RulePackWarning(Strict):
+    rule: str
+    path: str
+    message: str
+
+
+class RulePackImportRead(Strict):
+    dry_run: bool
+    source: dict[str, Any]
+    exported_at: str | None
+    created: list[RulePackCreated]
+    skipped: list[RulePackSkipped]
+    warnings: list[RulePackWarning]
+
+
 class RuleTemplate(Strict):
     key: str
     name: str

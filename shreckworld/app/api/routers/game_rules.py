@@ -1,14 +1,14 @@
-"""Game Engine rules API: authoring, input options, sandbox runs, the execution log, rule
-entries of ruleset drafts and the rules that count in a world.
+"""Game Engine rules API: authoring, rule packs (export/import), input options, sandbox runs, the
+execution log, rule entries of ruleset drafts and the rules that count in a world.
 
-Transport only; business rules live in `app.services.game_rules`. Contract:
+Transport only; business rules live in `app.services.game_rules` and `app.services.game_rule_packs`. Contract:
 Documentation/Architecture/GAME_ENGINE_RULES.md.
 """
 from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import ShrecknetPrincipal, get_current_user, oauth2_scheme
@@ -17,10 +17,11 @@ from app.integrations import knowledge_graph
 from app.integrations.ontologies import resolve_ontology
 from app.integrations.worlds import resolve_world
 from app.schemas.game_rules import (
-    ActiveRulesRead, ExecutionPage, ExecutionRead, InputOptionsCreate, InputOptionsRead, RuleEntryCreate, RuleRead,
-    RuleTemplate,
+    ActiveRulesRead, ExecutionPage, ExecutionRead, InputOptionsCreate, InputOptionsRead, RuleEntryCreate,
+    RulePackExport, RulePackImportRead, RuleRead, RuleTemplate,
     RuleUpdate, RuleWrite, SandboxRunCreate, WorldRulesetRead,
 )
+from app.services import game_rule_packs
 from app.services import game_rules as service
 from app.services.game_rule_engine import TEMPLATES
 
@@ -29,7 +30,7 @@ router = APIRouter(prefix="/api/v1/game-engine", tags=["ShreckWorld game engine 
 
 def require_rule_author(principal: ShrecknetPrincipal = Depends(get_current_user)) -> ShrecknetPrincipal:
     if principal.role not in service.AUTHOR_ROLES:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator or Game Master privileges required")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator, World Builder or Game Master privileges required")
     return principal
 
 
@@ -89,6 +90,25 @@ def delete_rule(rule_id: str, ontology_id: int = Depends(authorized_world),
                 principal: ShrecknetPrincipal = Depends(require_rule_author), session: Session = Depends(get_db)):
     service.delete_rule(session, ontology_id, rule_id, principal)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/ontologies/{ontology_id}/rule-packs/export")
+def export_rule_pack(payload: RulePackExport, ontology_id: int, token: str = Depends(oauth2_scheme),
+                     _: ShrecknetPrincipal = Depends(require_rule_author), session: Session = Depends(get_db)):
+    """Download the chosen rules and every rule they call as a `shreck-rule-pack/1` JSON file."""
+    world = resolve_ontology(ontology_id, token)
+    data, filename = game_rule_packs.export_pack(session, ontology_id, payload.rule_ids, world.name)
+    return Response(data, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.post("/ontologies/{ontology_id}/rule-packs/import", response_model=RulePackImportRead)
+def import_rule_pack(file: UploadFile = File(...), dry_run: bool = Form(False),
+                     ontology_id: int = Depends(authorized_world),
+                     principal: ShrecknetPrincipal = Depends(require_rule_author), session: Session = Depends(get_db)):
+    """Create the pack's rules this world lacks (by name, never overwriting); `dry_run` only reports."""
+    pack = game_rule_packs.read_pack(file.file.read(game_rule_packs.MAX_PACK_BYTES + 1))
+    return game_rule_packs.import_pack(session, ontology_id, pack, principal, dry_run)
 
 
 @router.get("/ontologies/{ontology_id}/rules/{rule_id}/input-options", response_model=InputOptionsRead)

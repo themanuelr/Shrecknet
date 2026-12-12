@@ -59,11 +59,31 @@ def test_template_is_valid_and_has_a_stable_digest():
 @pytest.mark.parametrize(("target", "roll", "outcome"), [
     (12, 12, "critical"), (12, 20, "fumble"), (12, 5, "success"), (12, 1, "success"),
     (12, 15, "failure"), (12, 13, "failure"), (19, 19, "critical"), (19, 20, "fumble"), (20, 20, "critical"),
+    (20, 19, "success"), (20, 1, "success"),
+    # Above 20 the excess is added to the roll and a total of 20 or more is a critical: never a fumble.
+    (23, 20, "critical"), (23, 17, "critical"), (23, 16, "success"), (23, 1, "success"),
+    (0, 20, "fumble"), (0, 1, "failure"),
 ])
 def test_unopposed_roll_outcomes(target, roll, outcome):
     result = run(obj=knight(**{STR: {"current_value": target}}), rolls=(roll,))
     assert result["outcome"]["key"] == outcome
-    assert result["variables"] == {"target": target, "roll": roll}
+    assert result["variables"] == {"target": target, "roll": roll, "total": roll + max(target - 20, 0)}
+
+
+@pytest.mark.parametrize(("skill", "modifier", "roll", "outcome"), [
+    (18, 4, 18, "critical"),  # target 22: 18 + 2 = 20
+    (18, 4, 17, "success"),   # 17 + 2 = 19
+    (18, 4, 20, "critical"),  # no fumble above 20
+    (18, 2, 20, "critical"),  # target exactly 20
+    (18, 0, 20, "fumble"),
+    (22, -4, 18, "critical"),  # a penalty takes the excess away: target 18, roll 18 equals it
+    (22, -4, 19, "failure"),
+])
+def test_modifiers_can_push_the_target_over_20(skill, modifier, roll, outcome):
+    result = engine.run(SKILL_CHECK, _skill_blueprint(), {"character": knight(**{"p-sword": {"current_value": skill}})},
+                        {"skill": "p-sword"}, dice(), fixed={"roll": [roll]}, numbers={"modifier": modifier})
+    assert result["outcome"]["key"] == outcome
+    assert result["variables"]["total"] == roll + max(skill + modifier - 20, 0)
 
 
 def test_run_records_inputs_values_dice_and_trace():
@@ -78,7 +98,7 @@ def test_run_records_inputs_values_dice_and_trace():
     assert result["dice"] == [{"step": "roll", "count": 1, "sides": 20, "rolls": [5], "kept": [5], "total": 5}]
     assert result["outcome"] == {"key": "success", "label": "Success"}
     assert [(t["type"], t.get("id") or t["key"], t.get("matched")) for t in result["trace"]] == [
-        ("step", "target", None), ("step", "roll", None), ("outcome", "critical", False),
+        ("step", "target", None), ("step", "roll", None), ("step", "total", None), ("outcome", "critical", False),
         ("outcome", "fumble", False), ("outcome", "success", True)]
 
 
@@ -177,8 +197,8 @@ def test_validation_reports_paths():
     (lambda d: d["outcomes"][0].update(when={"add": [1, 2]}), "outcomes[0].when"),
     (lambda d: d["outcomes"][0].update(when={"xor": [1, 2]}), "outcomes[0].when"),
     (lambda d: d["outcomes"][0].update(when={"eq": [1, True]}), "outcomes[0].when.eq"),
-    (lambda d: d["steps"].append({"id": "x", "op": "teleport"}), "steps[2].op"),
-    (lambda d: d["steps"].append({"id": "character", "op": "roll", "count": 1, "sides": 6}), "steps[2].id"),
+    (lambda d: d["steps"].append({"id": "x", "op": "teleport"}), "steps[3].op"),
+    (lambda d: d["steps"].append({"id": "character", "op": "roll", "count": 1, "sides": 6}), "steps[3].id"),
     (lambda d: d["steps"][0].update(property="character"), "steps[0].property"),
     (lambda d: d["inputs"].pop(0), "inputs[0].object"),
     (lambda d: d["outcomes"].clear(), "outcomes"),
@@ -324,6 +344,14 @@ def test_new_templates_are_valid():
     ((14, 12), (3, 12), (0, 0), "opponent_wins"),   # only the opponent succeeds
     ((14, 12), (3, 12), (3, -10), "character_wins"),  # modifiers: 14 < 15 succeeds, 3 vs 2 fails
     ((15, 12), (3, 12), (3, 0), "character_wins"),  # 15 == 12 + 3 is a critical
+    # Above 20: the excess is added to that side's own roll; nothing is taken from the opponent.
+    ((17, 23), (12, 12), (0, 0), "tie"),            # 17 + 3 = 20 critical vs critical: criticals are equal
+    ((17, 23), (11, 12), (0, 0), "character_wins"),  # critical vs success
+    ((20, 23), (11, 12), (0, 0), "character_wins"),  # a natural 20 above 20 is a critical, not a fumble
+    ((14, 23), (15, 16), (0, 0), "character_wins"),  # successes compare totals: 14 + 3 = 17 beats 15
+    ((12, 23), (15, 16), (0, 0), "tie"),             # 12 + 3 = 15 against 15: equal successes
+    ((11, 23), (15, 16), (0, 0), "opponent_wins"),   # 11 + 3 = 14 loses to 15
+    ((14, 18), (15, 16), (5, 0), "character_wins"),  # a modifier pushes 18 to 23
 ])
 def test_opposed_template_outcomes_with_modifiers(mine, theirs, mods, outcome):
     (my_roll, my_skill), (their_roll, their_skill) = mine, theirs
@@ -381,9 +409,9 @@ def test_if_operator_types_and_lazy_branches():
                               "expr": {"if": [{"gt": [{"var": "target"}, 0]}, {"var": "target"}, {"div": [1, 0]}]}})
     engine.validate_document(document)
     assert run(document)["variables"]["safe"] == 12  # the else branch (division by zero) is not evaluated
-    for expr, path in (({"if": [1, 2, 3]}, "steps[2].expr.if[0]"), ({"if": [True, 2, False]}, "steps[2].expr.if"),
-                       ({"if": [True, 2]}, "steps[2].expr.if")):
-        document["steps"][2]["expr"] = expr
+    for expr, path in (({"if": [1, 2, 3]}, "steps[3].expr.if[0]"), ({"if": [True, 2, False]}, "steps[3].expr.if"),
+                       ({"if": [True, 2]}, "steps[3].expr.if")):
+        document["steps"][3]["expr"] = expr
         assert path in _errors(document)
 
 
@@ -561,14 +589,14 @@ def test_call_graph_has_no_cycles_and_bounded_depth():
     # a -> b -> c; saving c with a call to a closes the cycle.
     rules = loader(chain_rule("a", "b", "Alpha"), chain_rule("b", "c", "Beta"), chain_rule("c", None, "Gamma"))
     closing = chain_rule("c", "a")["document"]
-    assert _errors(closing, rules, "c")["steps[2].rule"] == \
+    assert _errors(closing, rules, "c")["steps[3].rule"] == \
         "This call forms a cycle: this rule → Alpha → Beta → this rule"
     # A pre-existing cycle elsewhere does not loop forever.
     looping = loader(chain_rule("x", "y"), chain_rule("y", "x"))
     engine.validate_document(chain_rule("new", "x")["document"], looping, "new")
     # Five nested calls below the saved rule are too deep.
     deep = loader(*(chain_rule(f"r{i}", f"r{i + 1}") for i in range(5)), chain_rule("r5", None))
-    assert "nest deeper than 4" in _errors(chain_rule("top", "r0")["document"], deep, "top")["steps[2].rule"]
+    assert "nest deeper than 4" in _errors(chain_rule("top", "r0")["document"], deep, "top")["steps[3].rule"]
     engine.validate_document(chain_rule("top", "r2")["document"], deep, "top")
 
 
@@ -581,7 +609,7 @@ def test_call_warnings_name_callees_missing_from_a_version():
 
 def test_run_step_budget():
     document = copy.deepcopy(TEMPLATE)
-    document["steps"] += [{"id": f"s{i}", "op": "compute", "expr": 1} for i in range(48)]
+    document["steps"] += [{"id": f"s{i}", "op": "compute", "expr": 1} for i in range(47)]
     callee = {"id": "big", "name": "Big", "revision": 1, "digest": "x", "document": document}
     caller = copy.deepcopy(TEMPLATE)
     caller["steps"] = [{"id": f"c{i}", "op": "call", "rule": "big",
@@ -921,7 +949,7 @@ def test_execution_log_pages_newest_first(world):
     assert [i["id"] for i in second["items"]] == [made[0]["id"]] and second["next_cursor"] is None
 
 
-def test_roles_admins_and_gms_author_only_their_own_rules(world):
+def test_roles_admins_world_builders_and_gms_author_only_their_own_rules(world):
     client, headers, ids, rolls = world
     admin_rule = _create(client, headers)
     _as("gm", "2")
@@ -937,7 +965,16 @@ def test_roles_admins_and_gms_author_only_their_own_rules(world):
     assert gm_rule["can_edit"] is True and gm_rule["created_by"] == "2"
     _as("admin", "1")
     assert client.get(f"{BASE}/rules/{gm_rule['id']}", headers=headers).json()["can_edit"] is True
-    for role in ("player", "world_builder", "writer"):
+    # World Builders author like Game Masters: create and run, edit only their own rules.
+    _as("world_builder", "4")
+    builder_rule = _create(client, headers, "Builder roll")
+    assert builder_rule["can_edit"] is True and builder_rule["created_by"] == "4"
+    assert client.put(f"{BASE}/rules/{gm_rule['id']}", headers=headers, json={
+        "name": "Mine", "document": TEMPLATE, "expected_revision": 1}).status_code == 403
+    rolls.append(7)
+    assert client.post(f"{BASE}/rules/{gm_rule['id']}/sandbox-runs", headers=headers, json={
+        "inputs": {"character": "obj-percival", "characteristic": ids["STR"]}}).json()["actor_id"] == "4"
+    for role in ("player", "writer", "architect"):
         _as(role, "3")
         assert client.get("/api/v1/game-engine/rule-templates", headers=headers).status_code == 403
         assert client.get(f"{BASE}/rules", headers=headers).status_code == 403
@@ -1183,7 +1220,7 @@ def test_rules_call_rules_without_cycles(world):
     cycle = client.put(f"{BASE}/rules/{callee['id']}", headers=headers,
                        json={"name": "Unopposed Roll", "document": loop, "expected_revision": 1})
     assert cycle.status_code == 422
-    assert {"path": "steps[2].rule", "message": "This call forms a cycle: this rule → Contest → this rule"} \
+    assert {"path": "steps[3].rule", "message": "This call forms a cycle: this rule → Contest → this rule"} \
         in cycle.json()["detail"]["errors"]
     unknown = copy.deepcopy(document)
     unknown["steps"][0]["rule"] = "no-such-rule"
@@ -1492,3 +1529,155 @@ def test_write_effects_groups_by_object_and_skips_slots_that_already_hold_the_va
         ("unchanged", None), ("applied", 4), ("conflict", None), ("failed", None)]
     assert execution.effects[2]["message"] == "Rival changed after the roll read it: nothing was written"
 
+
+
+# ------------------------------------------------------------------------------ rule packs (export/import)
+
+def _contest(client, headers, base=BASE, callee_name="Unopposed Roll"):
+    """`Unopposed Roll` (the template) and `Contest`, which calls it twice, saved in `base`'s world."""
+    callee = client.post(f"{base}/rules", headers=headers, json={"name": callee_name, "document": TEMPLATE}).json()
+    document = copy.deepcopy(CALLER)
+    for step in document["steps"][:2]:
+        step["rule"] = callee["id"]
+    caller = client.post(f"{base}/rules", headers=headers,
+                         json={"name": "Contest", "description": "Both roll", "document": document})
+    assert caller.status_code == 201, caller.text
+    return callee, caller.json()
+
+
+def _pack_upload(pack, dry_run=False):
+    import json
+    raw = pack if isinstance(pack, bytes) else json.dumps(pack).encode()
+    return {"files": {"file": ("rules.json", raw, "application/json")}, "data": {"dry_run": str(dry_run).lower()}}
+
+
+def test_rule_pack_export_adds_called_rules_and_names_calls(world):
+    client, headers, _, _ = world
+    callee, caller = _contest(client, headers)
+    exported = client.post(f"{BASE}/rule-packs/export", headers=headers, json={"rule_ids": [caller["id"]]})
+    assert exported.status_code == 200, exported.text
+    assert exported.headers["content-disposition"] == 'attachment; filename="ontology-7-rules.json"'
+    pack = exported.json()
+    assert pack["format"] == "shreck-rule-pack/1" and pack["source"] == {"world": "Ontology 7"} and pack["exported_at"]
+    # Callees first; no ids, revisions, digests or authors; calls name the called rule.
+    assert [r["name"] for r in pack["rules"]] == ["Unopposed Roll", "Contest"]
+    assert all(set(r) == {"name", "description", "document"} for r in pack["rules"])
+    assert pack["rules"][0]["document"] == TEMPLATE and pack["rules"][1]["description"] == "Both roll"
+    assert [s["rule"] for s in pack["rules"][1]["document"]["steps"][:2]] == ["Unopposed Roll", "Unopposed Roll"]
+    assert callee["id"] not in exported.text and caller["id"] not in exported.text
+    # Asking for both, or for the callee twice, still lists each rule once.
+    both = client.post(f"{BASE}/rule-packs/export", headers=headers,
+                       json={"rule_ids": [callee["id"], caller["id"], callee["id"]]}).json()
+    assert [r["name"] for r in both["rules"]] == ["Unopposed Roll", "Contest"]
+    assert client.post(f"{BASE}/rule-packs/export", headers=headers,
+                       json={"rule_ids": ["no-such-rule"]}).status_code == 404
+    assert client.post(f"{BASE}/rule-packs/export", headers=headers, json={"rule_ids": []}).status_code == 422
+
+
+def test_rule_pack_round_trip_into_another_world(world):
+    client, headers, _, _ = world
+    _, caller = _contest(client, headers)
+    pack = client.post(f"{BASE}/rule-packs/export", headers=headers, json={"rule_ids": [caller["id"]]}).json()
+    _seed_blueprint(8)
+    other = "/api/v1/game-engine/ontologies/8"
+    _as("gm", "5")
+    dry = client.post(f"{other}/rule-packs/import", headers=headers, **_pack_upload(pack, dry_run=True))
+    assert dry.status_code == 200, dry.text
+    assert dry.json() == {"dry_run": True, "source": {"world": "Ontology 7"}, "exported_at": pack["exported_at"],
+                          "created": [{"name": "Unopposed Roll", "id": None}, {"name": "Contest", "id": None}],
+                          "skipped": [], "warnings": []}
+    assert client.get(f"{other}/rules", headers=headers).json() == []  # a dry run writes nothing
+
+    done = client.post(f"{other}/rule-packs/import", headers=headers, **_pack_upload(pack)).json()
+    created = {item["name"]: item["id"] for item in done["created"]}
+    assert done["dry_run"] is False and set(created) == {"Unopposed Roll", "Contest"} and all(created.values())
+    rules = {r["name"]: r for r in client.get(f"{other}/rules", headers=headers).json()}
+    assert rules["Contest"]["id"] == created["Contest"] and rules["Contest"]["warnings"] == []
+    assert [s["rule"] for s in rules["Contest"]["document"]["steps"][:2]] == [created["Unopposed Roll"]] * 2
+    assert rules["Contest"]["created_by"] == "5" and rules["Contest"]["revision"] == 1
+    assert rules["Contest"]["description"] == "Both roll" and rules["Unopposed Roll"]["document"] == TEMPLATE
+
+    # Importing again changes nothing: every name already exists and is kept.
+    again = client.post(f"{other}/rule-packs/import", headers=headers, **_pack_upload(pack)).json()
+    assert again["created"] == [] and [s["name"] for s in again["skipped"]] == ["Unopposed Roll", "Contest"]
+    assert again["skipped"][0]["id"] == created["Unopposed Roll"]
+
+
+def test_rule_pack_import_binds_calls_to_existing_rules_and_reports_blueprint_warnings(world):
+    client, headers, _, _ = world
+    _, caller = _contest(client, headers)
+    pack = client.post(f"{BASE}/rule-packs/export", headers=headers, json={"rule_ids": [caller["id"]]}).json()
+    # World 9 has no blueprint and already has its own "Unopposed Roll".
+    nine = "/api/v1/game-engine/ontologies/9"
+    own = client.post(f"{nine}/rules", headers=headers, json={"name": "Unopposed Roll", "document": TEMPLATE}).json()
+    report = client.post(f"{nine}/rule-packs/import", headers=headers, **_pack_upload(pack)).json()
+    assert report["skipped"] == [{"name": "Unopposed Roll", "id": own["id"]}]
+    assert [c["name"] for c in report["created"]] == ["Contest"]
+    message = "Calls this world's existing rule 'Unopposed Roll' (the pack's rule with that name was not imported)"
+    assert {"rule": "Contest", "path": "steps[0].rule", "message": message} in report["warnings"]
+    assert {"rule": "Contest", "path": "inputs[2].semantic_type",
+            "message": "No property in the blueprint has semantic type 'Characteristic'"} in report["warnings"]
+    contest = next(r for r in client.get(f"{nine}/rules", headers=headers).json() if r["name"] == "Contest")
+    assert [s["rule"] for s in contest["document"]["steps"][:2]] == [own["id"]] * 2
+    assert client.get(f"{nine}/rules/{own['id']}", headers=headers).json()["revision"] == 1  # never overwritten
+
+
+@pytest.mark.parametrize(("pack", "detail"), [
+    (b"not json", "Invalid rule pack: the file is not valid UTF-8 JSON"),
+    ([], "Invalid rule pack: the file must hold a JSON object"),
+    ({"format": "shreck-rule/1", "rules": []}, "Invalid rule pack: unknown format 'shreck-rule/1'"),
+    ({"format": "shreck-rule-pack/1", "rules": []}, "Invalid rule pack: rules: List should have at least 1 item"),
+    ({"format": "shreck-rule-pack/1", "rules": [{"name": "A", "document": {}, "id": "x"}]},
+     "Invalid rule pack: rules.0.id: Extra inputs are not permitted"),
+    ({"format": "shreck-rule-pack/1", "rules": [{"name": "A", "document": TEMPLATE}, {"name": "A", "document": TEMPLATE}]},
+     "Invalid rule pack: the rule 'A' appears twice"),
+])
+def test_rule_pack_import_rejects_bad_files(world, pack, detail):
+    client, headers, _, _ = world
+    response = client.post(f"{BASE}/rule-packs/import", headers=headers, **_pack_upload(pack))
+    assert response.status_code == 422 and response.json()["detail"].startswith(detail)
+
+
+def test_rule_pack_import_rejects_invalid_rules_and_writes_nothing(world):
+    client, headers, _, _ = world
+    calling = copy.deepcopy(CALLER)
+    for step in calling["steps"][:2]:
+        step["rule"] = "Missing Roll"
+    pack = {"format": "shreck-rule-pack/1", "rules": [{"name": "Fine", "document": TEMPLATE},
+                                                      {"name": "Contest", "document": calling}]}
+    for dry_run in (True, False):
+        response = client.post(f"{BASE}/rule-packs/import", headers=headers, **_pack_upload(pack, dry_run))
+        assert response.status_code == 422
+        assert response.json()["detail"]["errors"][0] == {
+            "rule": "Contest", "path": "steps[0].rule",
+            "message": "Calls 'Missing Roll', which is neither in the pack nor in this world"}
+    broken = copy.deepcopy(TEMPLATE)
+    broken["steps"][1]["sides"] = 1
+    pack["rules"][1] = {"name": "Broken", "document": broken}
+    response = client.post(f"{BASE}/rule-packs/import", headers=headers, **_pack_upload(pack))
+    assert response.status_code == 422
+    assert {e["rule"] for e in response.json()["detail"]["errors"]} == {"Broken"}
+    assert "steps[1].sides" in {e["path"] for e in response.json()["detail"]["errors"]}
+    # Two pack rules calling each other form a cycle, as a normal save would report.
+    ping, pong = copy.deepcopy(TEMPLATE), copy.deepcopy(TEMPLATE)
+    ping["steps"].append({"id": "next", "op": "call", "rule": "Pong",
+                          "inputs": {"character": "character", "characteristic": "characteristic"}})
+    pong["steps"].append({"id": "next", "op": "call", "rule": "Ping",
+                          "inputs": {"character": "character", "characteristic": "characteristic"}})
+    pack["rules"] = [{"name": "Ping", "document": ping}, {"name": "Pong", "document": pong}]
+    response = client.post(f"{BASE}/rule-packs/import", headers=headers, **_pack_upload(pack))
+    assert response.status_code == 422 and "cycle" in response.json()["detail"]["errors"][0]["message"]
+    assert client.get(f"{BASE}/rules", headers=headers).json() == []
+
+
+def test_rule_packs_are_for_rule_authors_only(world):
+    client, headers, _, _ = world
+    rule = _create(client, headers)
+    pack = client.post(f"{BASE}/rule-packs/export", headers=headers, json={"rule_ids": [rule["id"]]}).json()
+    _as("world_builder", "4")
+    assert client.post(f"{BASE}/rule-packs/export", headers=headers, json={"rule_ids": [rule["id"]]}).status_code == 200
+    for role in ("player", "writer"):
+        _as(role, "3")
+        assert client.post(f"{BASE}/rule-packs/export", headers=headers,
+                           json={"rule_ids": [rule["id"]]}).status_code == 403
+        assert client.post(f"{BASE}/rule-packs/import", headers=headers, **_pack_upload(pack)).status_code == 403
